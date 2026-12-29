@@ -1,0 +1,49 @@
+# Freezer alerts – paste into automations.yaml (or the UI in YAML mode) and replace notify.mobile_app_your_phone.
+# Thresholds from a week of data on the author's freezer: compressor runs ~15 min (max ~70), pauses ~36 min (max ~80).
+alias: Freezer – alerts
+mode: queued
+triggers:
+  - trigger: state
+    entity_id: binary_sensor.beko_freezer_warning
+    to: "on"
+    id: warning
+  - trigger: state
+    entity_id: binary_sensor.beko_freezer_door
+    to: "on"
+    for: "00:02:00"
+    id: door
+  - trigger: state
+    entity_id: switch.freezer_plug
+    to: ["off", "unavailable"]
+    for: "00:05:00"
+    id: power
+  - trigger: numeric_state
+    entity_id: sensor.freezer_plug_power
+    below: 20
+    for: "02:00:00"
+    id: not_cooling
+  - trigger: numeric_state
+    entity_id: sensor.freezer_plug_power
+    above: 20
+    for: "03:00:00"
+    id: running_nonstop
+  - trigger: state
+    entity_id: binary_sensor.beko_freezer_status
+    to: ["off", "unavailable"]
+    for: "00:30:00"
+    id: sniffer
+actions:
+  - action: notify.mobile_app_your_phone
+    data:
+      title: "🧊 Freezer"
+      message: >-
+        {{ {'warning': 'The \"!\" warning LED is lit on the freezer panel.',
+            'door': 'The freezer door has been open for 2 minutes.',
+            'power': 'The freezer plug has been off or unavailable for 5 minutes.',
+            'not_cooling': 'The compressor has not run for 2 hours.',
+            'running_nonstop': 'The compressor has been running non-stop for 3 hours – check the door and the seal.',
+            'sniffer': 'The freezer panel sniffer (ESP32) has been offline for 30 minutes.'}[trigger.id] }}
+      data:
+        priority: high
+        ttl: 0
+        tag: "freezer_{{ trigger.id }}"

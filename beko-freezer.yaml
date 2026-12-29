@@ -1,0 +1,139 @@
+# Beko freezer (tested: RFSA210K40WN) – read-only sniffer of the display panel + door contact. ESP32 DevKit.
+# Wiring (see docs/wiring.png) – every 5 V signal through a divider 4.7k (to pin) + 2x 4.7k (pin to GND):
+#   panel black (GND) -> GND        panel red (5 V) -> NOT connected (ESP32 has its own USB power)
+#   panel green (keys)  -> divider -> GPIO18
+#   panel brown (latch) -> divider -> GPIO19
+#   panel grey  (data)  -> divider -> GPIO21
+#   panel blue  (clock) -> divider -> GPIO22
+#   MC-38 door reed contact -> GPIO23 + GND (internal pull-up, no resistor)
+# The ESP only listens – nothing is sent to the freezer.
+
+esphome:
+  name: beko-freezer
+  friendly_name: Beko freezer
+  includes:
+    - beko_panel.h
+  on_boot:
+    - priority: -100
+      then:
+        - lambda: 'beko::start();'
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+logger:
+
+api:
+  encryption:
+    key: !secret beko_freezer_api_key
+
+ota:
+  - platform: esphome
+    password: !secret beko_freezer_ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "Beko-freezer Fallback"
+
+captive_portal:
+
+substitutions:
+  debug_frames: "false"   # "true" = log the most frequent bus frames every 3 s (for other models)
+
+sensor:
+  - platform: pulse_counter
+    pin: GPIO18
+    id: key_pulses
+    internal: true
+    update_interval: 1s
+    use_pcnt: true
+    internal_filter: 0us
+
+  - platform: template
+    name: "Set temperature"
+    id: set_temperature
+    unit_of_measurement: "°C"
+    device_class: temperature
+    accuracy_decimals: 0
+    icon: mdi:thermometer-lines
+    update_interval: never
+
+  - platform: wifi_signal
+    name: "WiFi signal"
+    update_interval: 120s
+    entity_category: diagnostic
+
+text_sensor:
+  - platform: template
+    name: "Panel LED byte"
+    id: panel_led
+    entity_category: diagnostic
+
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          static int last = -2, stable = -2, cnt = 0;
+          int v = beko::led_byte();
+          if (v < 0) return;
+          if (v == last) cnt++; else { last = v; cnt = 1; ESP_LOGD("beko", "LED byte changed: %02X", v); }
+          if (cnt < 2 || v == stable) return;      // valid after 2 s unchanged
+          if (v == 0x80) return;                   // lamp test after power-on (everything lit) – ignore
+          stable = v;
+          char b[8]; snprintf(b, sizeof(b), "%02X", v);
+          id(panel_led).publish_state(b);
+          uint8_t on = ~v;                         // LEDs are active LOW
+          float t = NAN;
+          if (on & 0x01) t = -18; else if (on & 0x02) t = -20; else if (on & 0x04) t = -22; else if (on & 0x08) t = -24;
+          if (!isnan(t)) id(set_temperature).publish_state(t);
+          id(quick_freeze).publish_state(on & 0x20);
+          id(warning).publish_state(on & 0x50);    // bit 4 or 6 – one of them is the "!" LED
+          if (on & 0x50) ESP_LOGW("beko", "WARNING LED – byte %02X (bit4=%d bit6=%d)", v, (on >> 4) & 1, (on >> 6) & 1);
+          ESP_LOGI("beko", "LED %02X -> set %.0f °C, quick %d", v, t, (on & 0x20) ? 1 : 0);
+  - interval: 3s
+    then:
+      - lambda: |-
+          if (!${debug_frames}) return;
+          ESP_LOGI("beko", "frames: %s", beko::frames().c_str());
+
+binary_sensor:
+  - platform: gpio
+    name: "Door"
+    id: door
+    device_class: door
+    pin:
+      number: GPIO23
+      mode:
+        input: true
+        pullup: true
+    filters:
+      - delayed_on_off: 300ms
+
+  - platform: template
+    name: "Quick freeze"
+    id: quick_freeze
+    icon: mdi:snowflake-alert
+
+  - platform: template
+    name: "Warning"
+    id: warning
+    device_class: problem
+
+  - platform: template
+    name: "Key touched"
+    icon: mdi:gesture-tap
+    lambda: 'return id(key_pulses).state > 0;'
+    filters:
+      - delayed_off: 1s
+
+  - platform: status
+    name: "Status"
+
+button:
+  - platform: restart
+    name: "Restart"
+    entity_category: config
